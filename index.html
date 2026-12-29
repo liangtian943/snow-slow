@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>雪慢下来 · Snow, Slow Down</title>
+<meta name="description" content="互动雪景生成器：细雪如星，划过绕开，一键生成雪景海报。">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;overflow:hidden;background:#060b1d;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;color:#eef2ff}
+  #scene{position:fixed;inset:0;display:block;touch-action:none;cursor:crosshair}
+  .ui{position:fixed;left:0;right:0;bottom:0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none;z-index:10}
+  .title{position:fixed;top:calc(18px + env(safe-area-inset-top));left:0;right:0;text-align:center;pointer-events:none;z-index:10}
+  .title h1{font-size:26px;font-weight:300;letter-spacing:.35em;text-indent:.35em;text-shadow:0 2px 18px rgba(120,160,255,.55)}
+  .title p{margin-top:6px;font-size:12px;letter-spacing:.25em;color:rgba(200,215,255,.65)}
+  .bar{pointer-events:auto;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;max-width:640px;width:100%}
+  input[type=text]{flex:1 1 220px;min-width:0;padding:12px 16px;border-radius:999px;border:1px solid rgba(180,200,255,.35);background:rgba(10,18,42,.55);backdrop-filter:blur(10px);color:#fff;font-size:15px;outline:none;text-align:center;letter-spacing:.08em}
+  input[type=text]::placeholder{color:rgba(190,205,245,.55)}
+  input[type=text]:focus{border-color:rgba(200,220,255,.8)}
+  button{pointer-events:auto;padding:12px 18px;border-radius:999px;border:1px solid rgba(180,200,255,.35);background:rgba(14,24,54,.6);backdrop-filter:blur(10px);color:#e6edff;font-size:14px;letter-spacing:.1em;cursor:pointer;transition:background .2s,transform .1s}
+  button:hover{background:rgba(40,60,120,.65)}
+  button:active{transform:scale(.96)}
+  button.primary{background:rgba(90,130,230,.75);border-color:rgba(170,200,255,.7);color:#fff}
+  .hint{font-size:12px;color:rgba(190,205,245,.6);letter-spacing:.15em;text-align:center}
+  #posterWrap{position:fixed;inset:0;background:rgba(3,6,18,.88);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;flex-direction:column;gap:16px;z-index:20;padding:20px}
+  #posterWrap.show{display:flex}
+  #posterImg{max-width:min(92vw,420px);max-height:72vh;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.65);border:1px solid rgba(180,200,255,.3)}
+  .posterBtns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+  a.dl{text-decoration:none;padding:12px 22px;border-radius:999px;background:rgba(90,130,230,.85);color:#fff;font-size:14px;letter-spacing:.1em}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div class="title">
+  <h1>雪慢下来</h1>
+  <p>SNOW, SLOW DOWN · 雪点如星</p>
+</div>
+
+<div class="ui">
+  <div class="bar">
+    <input id="quote" type="text" maxlength="30" placeholder="写一句话，落在雪里…">
+  </div>
+  <div class="bar">
+    <button id="snowBtn">❄ 小雪</button>
+    <button id="pauseBtn">暂停</button>
+    <button id="posterBtn" class="primary">生成海报</button>
+  </div>
+  <div class="hint">手指 / 鼠标划过，雪会绕开 · 点击雪地也能生成海报</div>
+</div>
+
+<div id="posterWrap">
+  <img id="posterImg" alt="雪景海报">
+  <div class="posterBtns">
+    <a id="dlLink" class="dl" download="snow-slow-poster.png">保存海报</a>
+    <button id="closePoster">继续看雪</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+  var LEVELS = [
+    { name: "❄ 小雪", count: 160, speed: 0.55, wind: 0.12 },
+    { name: "❄❄ 大雪", count: 420, speed: 0.9,  wind: 0.3 },
+    { name: "🌨 暴雪", count: 900, speed: 1.7,  wind: 0.95 }
+  ];
+  var level = 0, paused = false;
+  var flakes = [], stars = [];
+  var pointer = { x: -9999, y: -9999, active: false };
+  var REPEL_R = 110, REPEL_F = 2.6;
+
+  function resize(){
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + "px"; canvas.style.height = H + "px";
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    makeStars();
+  }
+
+  function makeStars(){
+    stars = [];
+    var n = Math.round(W * H / 9000);
+    for (var i = 0; i < n; i++){
+      stars.push({ x: Math.random()*W, y: Math.random()*H*0.75,
+                   r: Math.random()*1.1 + 0.3, tw: Math.random()*Math.PI*2 });
+    }
+  }
+
+  function newFlake(anywhere){
+    var depth = Math.random();               // 0 远 1 近
+    return {
+      x: Math.random() * (W + 80) - 40,
+      y: anywhere ? Math.random() * H : -10 - Math.random() * 40,
+      r: 0.7 + depth * 2.6,
+      depth: depth,
+      vy: 0.35 + depth * 0.9,
+      phase: Math.random() * Math.PI * 2,
+      sway: 0.3 + Math.random() * 0.9,
+      alpha: 0.35 + depth * 0.65,
+      vx: 0, oy: 0                            // 斥力位移
+    };
+  }
+
+  function setLevel(lv){
+    level = lv;
+    var target = LEVELS[lv].count;
+    while (flakes.length < target) flakes.push(newFlake(true));
+    flakes.length = target;
+    document.getElementById("snowBtn").textContent = LEVELS[lv].name;
+  }
+
+  function drawSky(c, w, h){
+    var g = c.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, "#050a20");
+    g.addColorStop(0.45, "#0a1638");
+    g.addColorStop(0.78, "#16265c");
+    g.addColorStop(1, "#243a7d");
+    c.fillStyle = g; c.fillRect(0, 0, w, h);
+    // 月亮
+    var mx = w * 0.8, my = h * 0.16, mr = Math.min(w, h) * 0.045;
+    var mg = c.createRadialGradient(mx, my, mr*0.2, mx, my, mr*4.5);
+    mg.addColorStop(0, "rgba(230,238,255,0.5)");
+    mg.addColorStop(1, "rgba(230,238,255,0)");
+    c.fillStyle = mg;
+    c.beginPath(); c.arc(mx, my, mr*4.5, 0, Math.PI*2); c.fill();
+    c.fillStyle = "#eef2ff";
+    c.beginPath(); c.arc(mx, my, mr, 0, Math.PI*2); c.fill();
+    c.fillStyle = "rgba(180,195,235,0.35)";
+    c.beginPath(); c.arc(mx - mr*0.3, my + mr*0.15, mr*0.18, 0, Math.PI*2); c.fill();
+    c.beginPath(); c.arc(mx + mr*0.35, my - mr*0.3, mr*0.13, 0, Math.PI*2); c.fill();
+    // 底部微光（雪地反光）
+    var bg = c.createRadialGradient(w/2, h*1.08, 10, w/2, h*1.08, w*0.85);
+    bg.addColorStop(0, "rgba(190,210,255,0.38)");
+    bg.addColorStop(1, "rgba(190,210,255,0)");
+    c.fillStyle = bg; c.fillRect(0, h*0.55, w, h*0.45);
+    // 远山剪影
+    c.fillStyle = "rgba(8,14,36,0.85)";
+    c.beginPath(); c.moveTo(0, h*0.9);
+    c.quadraticCurveTo(w*0.22, h*0.8, w*0.45, h*0.885);
+    c.quadraticCurveTo(w*0.68, h*0.96, w*0.85, h*0.87);
+    c.quadraticCurveTo(w*0.95, h*0.83, w, h*0.875);
+    c.lineTo(w, h); c.lineTo(0, h); c.closePath(); c.fill();
+    // 雪地
+    var sg = c.createLinearGradient(0, h*0.9, 0, h);
+    sg.addColorStop(0, "rgba(205,220,250,0.28)");
+    sg.addColorStop(1, "rgba(225,235,255,0.5)");
+    c.fillStyle = sg;
+    c.beginPath(); c.moveTo(0, h*0.94);
+    c.quadraticCurveTo(w*0.3, h*0.905, w*0.55, h*0.94);
+    c.quadraticCurveTo(w*0.8, h*0.975, w, h*0.945);
+    c.lineTo(w, h); c.lineTo(0, h); c.closePath(); c.fill();
+  }
+
+  function drawFlake(c, f, t){
+    var swayX = Math.sin(t * 0.001 * f.sway + f.phase) * (6 + f.depth * 14);
+    var x = f.x + swayX + f.vx, y = f.y + f.oy;
+    if (f.depth > 0.82){ // 近处大雪花带光晕
+      var g = c.createRadialGradient(x, y, 0, x, y, f.r * 3.2);
+      g.addColorStop(0, "rgba(255,255,255," + (0.5 * f.alpha) + ")");
+      g.addColorStop(1, "rgba(255,255,255,0)");
+      c.fillStyle = g;
+      c.beginPath(); c.arc(x, y, f.r * 3.2, 0, Math.PI*2); c.fill();
+    }
+    c.fillStyle = "rgba(255,255,255," + f.alpha + ")";
+    c.beginPath(); c.arc(x, y, f.r, 0, Math.PI*2); c.fill();
+  }
+
+  var last = performance.now();
+  function frame(now){
+    requestAnimationFrame(frame);
+    var dt = Math.min((now - last) / 16.7, 3); last = now;
+    drawSky(ctx, W, H);
+    // 星星闪烁
+    for (var i = 0; i < stars.length; i++){
+      var s = stars[i];
+      var a = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(now * 0.0012 + s.tw));
+      ctx.fillStyle = "rgba(220,232,255," + a + ")";
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+    }
+    var cfg = LEVELS[level];
+    for (var j = 0; j < flakes.length; j++){
+      var f = flakes[j];
+      if (!paused){
+        f.y += f.vy * cfg.speed * dt;
+        f.x += cfg.wind * (0.4 + f.depth) * dt;
+        // 指针斥力：雪花绕开
+        if (pointer.active){
+          var dx = f.x - pointer.x, dy = f.y - pointer.y;
+          var d2 = dx*dx + dy*dy;
+          if (d2 < REPEL_R * REPEL_R && d2 > 0.01){
+            var d = Math.sqrt(d2), force = (1 - d / REPEL_R) * REPEL_F;
+            f.vx += (dx / d) * force * dt;
+            f.oy += (dy / d) * force * dt;
+          }
+        }
+        f.vx *= 0.92; f.oy *= 0.92;   // 弹性回位
+        if (f.y > H + 12){ flakes[j] = newFlake(false); continue; }
+        if (f.x > W + 50) f.x = -40;
+        if (f.x < -60) f.x = W + 40;
+      }
+      drawFlake(ctx, f, now);
+    }
+  }
+
+  // ---- 海报生成 ----
+  function makePoster(){
+    var pw = 1080, ph = 1440;               // 3:4 海报
+    var pc = document.createElement("canvas");
+    pc.width = pw; pc.height = ph;
+    var c = pc.getContext("2d");
+    drawSky(c, pw, ph);
+    // 星
+    for (var i = 0; i < 260; i++){
+      c.fillStyle = "rgba(220,232,255," + (0.3 + Math.random()*0.6) + ")";
+      c.beginPath();
+      c.arc(Math.random()*pw, Math.random()*ph*0.7, Math.random()*1.8+0.5, 0, Math.PI*2);
+      c.fill();
+    }
+    // 把当前雪花按比例映射进海报，再补一层
+    var sx = pw / W, sy = ph / H, t = performance.now();
+    flakes.forEach(function(f){
+      var nf = { x: f.x*sx, y: f.y*sy, r: f.r*2.2, depth: f.depth,
+                 phase: f.phase, sway: f.sway, alpha: f.alpha, vx: f.vx*sx, oy: f.oy*sy };
+      drawFlake(c, nf, t);
+    });
+    for (var k = 0; k < 220; k++){
+      drawFlake(c, { x: Math.random()*pw, y: Math.random()*ph,
+        r: 0.8 + Math.random()*3.4, depth: Math.random(),
+        phase: Math.random()*6.28, sway: 1, alpha: 0.4 + Math.random()*0.6,
+        vx: 0, oy: 0 }, t);
+    }
+    // 文字
+    var quote = document.getElementById("quote").value.trim() || "雪慢下来，就是星星吗";
+    c.textAlign = "center";
+    c.shadowColor = "rgba(90,130,230,0.8)"; c.shadowBlur = 26;
+    c.fillStyle = "#f4f7ff";
+    c.font = "300 64px 'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif";
+    wrapText(c, quote, pw/2, ph*0.42, pw*0.8, 92);
+    c.shadowBlur = 12;
+    c.font = "300 30px 'PingFang SC','Microsoft YaHei',sans-serif";
+    c.fillStyle = "rgba(200,215,255,0.75)";
+    c.fillText("雪 慢 下 来 · SNOW, SLOW DOWN", pw/2, ph*0.9);
+    var d = new Date();
+    c.font = "24px sans-serif";
+    c.fillStyle = "rgba(190,205,245,0.55)";
+    c.fillText(d.getFullYear() + " / " + (d.getMonth()+1) + " / " + d.getDate(), pw/2, ph*0.935);
+    c.shadowBlur = 0;
+    // 边框
+    c.strokeStyle = "rgba(200,218,255,0.35)"; c.lineWidth = 2;
+    c.strokeRect(36, 36, pw-72, ph-72);
+
+    var url = pc.toDataURL("image/png");
+    document.getElementById("posterImg").src = url;
+    document.getElementById("dlLink").href = url;
+    document.getElementById("posterWrap").classList.add("show");
+  }
+
+  function wrapText(c, text, x, y, maxW, lineH){
+    var lines = [], line = "";
+    for (var i = 0; i < text.length; i++){
+      var test = line + text[i];
+      if (c.measureText(test).width > maxW && line){ lines.push(line); line = text[i]; }
+      else line = test;
+    }
+    if (line) lines.push(line);
+    var startY = y - (lines.length - 1) * lineH / 2;
+    lines.forEach(function(l, idx){ c.fillText(l, x, startY + idx * lineH); });
+  }
+
+  // ---- 交互 ----
+  function setPointer(e){
+    var p = e.touches ? e.touches[0] : e;
+    pointer.x = p.clientX; pointer.y = p.clientY; pointer.active = true;
+  }
+  canvas.addEventListener("mousemove", setPointer);
+  canvas.addEventListener("touchmove", function(e){ setPointer(e); e.preventDefault(); }, { passive: false });
+  canvas.addEventListener("touchstart", setPointer, { passive: true });
+  canvas.addEventListener("mouseleave", function(){ pointer.active = false; });
+  canvas.addEventListener("touchend", function(){ pointer.active = false; });
+
+  var downAt = 0, downPos = null;
+  canvas.addEventListener("pointerdown", function(e){ downAt = Date.now(); downPos = [e.clientX, e.clientY]; });
+  canvas.addEventListener("pointerup", function(e){
+    if (!downPos) return;
+    var moved = Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]);
+    if (Date.now() - downAt < 350 && moved < 12) makePoster();  // 轻点生成海报
+    downPos = null;
+  });
+
+  document.getElementById("snowBtn").addEventListener("click", function(){
+    setLevel((level + 1) % LEVELS.length);
+  });
+  document.getElementById("pauseBtn").addEventListener("click", function(){
+    paused = !paused;
+    this.textContent = paused ? "继续" : "暂停";
+  });
+  document.getElementById("posterBtn").addEventListener("click", makePoster);
+  document.getElementById("closePoster").addEventListener("click", function(){
+    document.getElementById("posterWrap").classList.remove("show");
+  });
+  document.getElementById("quote").addEventListener("keydown", function(e){
+    if (e.key === "Enter"){ this.blur(); makePoster(); }
+  });
+
+  window.addEventListener("resize", resize);
+  resize();
+  setLevel(0);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
